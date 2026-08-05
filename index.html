@@ -135,6 +135,8 @@
   .btn:active{ transform: translateY(1px); }
   .btn:disabled{ opacity:.4; cursor:not-allowed; }
   .btn:disabled:hover{ background:transparent; color:var(--ink); }
+  .btn.danger{ border-color:var(--stamp); color:var(--stamp); }
+  .btn.danger:hover{ background:var(--stamp); color:#fff; }
 
   .file-info{
     font-size:13px;
@@ -354,6 +356,7 @@
       <img class="preview" id="imgPreview" style="display:none;">
       <div class="file-info" id="imgInfo"><span class="name">Nenhuma imagem selecionada</span></div>
       <label class="btn" id="btnPickImg" for="inputImg" role="button" tabindex="0">Escolher imagem</label>
+      <button class="btn danger" id="btnExcluirImg" type="button" style="display:none;">Excluir imagem</button>
       <input type="file" id="inputImg" accept="image/png,image/jpeg,.png,.jpg,.jpeg">
     </div>
   </section>
@@ -378,6 +381,7 @@
     <div class="save-row" style="margin-top:16px;">
       <button class="btn primary" id="btnSalvar" type="button">Escolher local e salvar</button>
       <button class="btn" id="btnMais" type="button">+ Adicionar outro documento</button>
+      <button class="btn" id="btnExcluirTodos" type="button">🗑 Excluir todos</button>
     </div>
   </section>
 
@@ -398,12 +402,17 @@
   let pendingDocs = [];      // [{file, name, ext}]
   let processedDocs = [];    // [{name, blob}]
   let headerImage = null;    // {file, arrayBuffer, ext, mime, width, height}
+  let headerPreviewUrl = null;
+  const HEADER_DB_NAME = 'geradorCabecalhoDB';
+  const HEADER_STORE_NAME = 'config';
+  const HEADER_IMAGE_KEY = 'headerImage';
 
   // ---------- DOM ----------
   const inputDocs = document.getElementById('inputDocs');
   const inputImg = document.getElementById('inputImg');
   const btnPickDocs = document.getElementById('btnPickDocs');
   const btnPickImg = document.getElementById('btnPickImg');
+  const btnExcluirImg = document.getElementById('btnExcluirImg');
   const docInfo = document.getElementById('docInfo');
   const imgInfo = document.getElementById('imgInfo');
   const imgPreview = document.getElementById('imgPreview');
@@ -418,6 +427,7 @@
   const doneList = document.getElementById('doneList');
   const btnSalvar = document.getElementById('btnSalvar');
   const btnMais = document.getElementById('btnMais');
+  const btnExcluirTodos = document.getElementById('btnExcluirTodos');
 
   btnPickDocs.addEventListener('click', () => inputDocs.click());
   // O seletor da imagem é aberto pelo <label for="inputImg">.
@@ -429,6 +439,117 @@
       inputImg.click();
     }
   });
+
+  function openHeaderDb(){
+    return new Promise((resolve, reject) => {
+      if(!('indexedDB' in window)){
+        reject(new Error('IndexedDB não disponível'));
+        return;
+      }
+      const req = indexedDB.open(HEADER_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if(!db.objectStoreNames.contains(HEADER_STORE_NAME)){
+          db.createObjectStore(HEADER_STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function saveHeaderImage(){
+    if(!headerImage) return;
+    try{
+      const db = await openHeaderDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(HEADER_STORE_NAME, 'readwrite');
+        tx.objectStore(HEADER_STORE_NAME).put({
+          name: headerImage.file && headerImage.file.name ? headerImage.file.name : 'cabecalho.png',
+          arrayBuffer: headerImage.arrayBuffer,
+          ext: headerImage.ext,
+          mime: headerImage.mime,
+          width: headerImage.width,
+          height: headerImage.height
+        }, HEADER_IMAGE_KEY);
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    } catch(err){
+      console.warn('Não foi possível salvar a imagem fixa.', err);
+    }
+  }
+
+  async function loadHeaderImage(){
+    try{
+      const db = await openHeaderDb();
+      const saved = await new Promise((resolve, reject) => {
+        const tx = db.transaction(HEADER_STORE_NAME, 'readonly');
+        const req = tx.objectStore(HEADER_STORE_NAME).get(HEADER_IMAGE_KEY);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+      db.close();
+      if(!saved) return;
+
+      const blob = new Blob([saved.arrayBuffer], { type: saved.mime || 'image/png' });
+      const file = new File([blob], saved.name || 'cabecalho.png', { type: saved.mime || 'image/png' });
+      headerImage = {
+        file,
+        arrayBuffer: saved.arrayBuffer,
+        ext: saved.ext || 'png',
+        mime: saved.mime || 'image/png',
+        width: saved.width,
+        height: saved.height
+      };
+      showHeaderImagePreview(blob, (saved.name || 'cabecalho.png') + ' — imagem fixa');
+      updateGerarState();
+    } catch(err){
+      console.warn('Não foi possível carregar a imagem fixa.', err);
+    }
+  }
+
+  function showHeaderImagePreview(blob, label){
+    if(headerPreviewUrl) URL.revokeObjectURL(headerPreviewUrl);
+    headerPreviewUrl = URL.createObjectURL(blob);
+    imgPreview.src = headerPreviewUrl;
+    imgPreview.style.display = 'block';
+    imgInfo.innerHTML = '<span class="name">' + escapeHtml(label) + '</span>';
+    document.getElementById('dropImg').classList.add('has-file');
+    btnExcluirImg.style.display = 'inline-block';
+  }
+
+  async function deleteSavedHeaderImage(){
+    headerImage = null;
+    inputImg.value = '';
+    if(headerPreviewUrl){
+      URL.revokeObjectURL(headerPreviewUrl);
+      headerPreviewUrl = null;
+    }
+    imgPreview.removeAttribute('src');
+    imgPreview.style.display = 'none';
+    imgInfo.innerHTML = '<span class="name">Nenhuma imagem selecionada</span>';
+    document.getElementById('dropImg').classList.remove('has-file');
+    btnExcluirImg.style.display = 'none';
+    updateGerarState();
+
+    try{
+      const db = await openHeaderDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(HEADER_STORE_NAME, 'readwrite');
+        tx.objectStore(HEADER_STORE_NAME).delete(HEADER_IMAGE_KEY);
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+      statusEl.textContent = 'Imagem fixa do cabeçalho excluída.';
+    } catch(err){
+      console.warn('Não foi possível excluir a imagem salva.', err);
+    }
+  }
+
+  btnExcluirImg.addEventListener('click', deleteSavedHeaderImage);
 
   function fileExt(name){
     const m = /\.([^.]+)$/.exec(name || '');
@@ -490,6 +611,7 @@
       imgInfo.innerHTML = '<span class="name">Formato inválido. Escolha uma imagem PNG ou JPG.</span>';
       imgPreview.style.display = 'none';
       document.getElementById('dropImg').classList.remove('has-file');
+      btnExcluirImg.style.display = 'none';
       updateGerarState();
       inputImg.value = '';
       return;
@@ -562,10 +684,10 @@
             height: cropH
           };
 
-          imgInfo.innerHTML = '<span class="name">' + escapeHtml(f.name) + ' — tamanho ajustado</span>';
-          imgPreview.src = croppedUrl;
-          imgPreview.style.display = 'block';
-          document.getElementById('dropImg').classList.add('has-file');
+          URL.revokeObjectURL(croppedUrl);
+          showHeaderImagePreview(blob, f.name + ' — imagem fixa');
+          await saveHeaderImage();
+          statusEl.textContent = 'Imagem do cabeçalho salva e mantida fixa neste navegador.';
           updateGerarState();
         }, 'image/png');
       };
@@ -846,12 +968,32 @@
 
   function renderDoneList(){
     doneList.innerHTML = '';
-    processedDocs.forEach(d => {
+    processedDocs.forEach((d,i) => {
       const li = document.createElement('li');
-      li.innerHTML = '<span class="checkmark">✔</span><span class="name">' + escapeHtml(d.name) + '</span>';
+      li.innerHTML = '<span class="checkmark">✔</span><span class="name">' + escapeHtml(d.name) + '</span><button class="btn rmDone" data-i="'+i+'">🗑 Excluir</button>';
       doneList.appendChild(li);
     });
+    doneList.querySelectorAll('.rmDone').forEach(btn=>{
+      btn.addEventListener('click',e=>{
+        const i=parseInt(e.currentTarget.dataset.i,10);
+        processedDocs.splice(i,1);
+        renderDoneList();
+        statusEl.textContent='Documento removido da lista.';
+        if(processedDocs.length===0){
+          saveCard.style.display='none';
+          statusEl.textContent='';
+        }
+      });
+    });
   }
+
+  btnExcluirTodos.addEventListener('click',()=>{
+    if(processedDocs.length===0) return;
+    processedDocs=[];
+    renderDoneList();
+    saveCard.style.display='none';
+    statusEl.textContent='';
+  });
 
   btnMais.addEventListener('click', () => {
     inputDocs.click();
@@ -915,6 +1057,8 @@
     statusEl.textContent = 'Este navegador não permite escolher uma pasta. Os arquivos foram reunidos em um ZIP.';
     alert('Seu navegador não permite salvar vários arquivos diretamente em uma pasta. Foi gerado um arquivo ZIP com todos os documentos. Para salvar cada arquivo na mesma pasta automaticamente, use Google Chrome ou Microsoft Edge.');
   });
+
+  loadHeaderImage();
 
   function downloadBlob(blob, name){
     const url = URL.createObjectURL(blob);
